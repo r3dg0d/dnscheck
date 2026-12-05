@@ -1,31 +1,23 @@
-use crate::cli::Cli;
-use crate::commands::opts_from;
-use crate::inspect;
+use super::Ctx;
+use crate::inspect::mullvad;
 use crate::output::print_json;
 use anyhow::Result;
 
-pub fn run(cli: &Cli) -> Result<i32> {
-    let opts = opts_from(cli);
-    let insp = inspect::inspect_all(true);
-    let mv = insp.mullvad.unwrap_or(inspect::MullvadDns {
-        cli_present: false,
-        status_raw: None,
-        dns_servers: vec![],
-        notes: vec!["unavailable".into()],
-    });
-
-    if opts.json {
-        print_json(opts, &mv)?;
-    } else if !opts.quiet {
+pub fn run(ctx: &Ctx) -> Result<i32> {
+    let mv = mullvad::query(ctx.cfg.timeouts.command());
+    if ctx.opts.json {
+        print_json(ctx.opts, &mv)?;
+    } else if !ctx.opts.quiet {
         println!("mullvad CLI present: {}", mv.cli_present);
-        if let Some(ref s) = mv.status_raw {
-            println!("status:\n{s}");
-        }
+        println!("state: {}", mv.state.as_deref().unwrap_or("unknown"));
         if !mv.dns_servers.is_empty() {
-            println!("dns servers: {}", mv.dns_servers.join(", "));
+            println!("custom dns servers: {}", mv.dns_servers.join(", "));
         }
         for n in &mv.notes {
             println!("  note: {n}");
+        }
+        if let Some(e) = &mv.source.error {
+            println!("  error: {e}");
         }
     }
     Ok(0)
