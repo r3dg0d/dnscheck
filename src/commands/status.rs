@@ -1,100 +1,212 @@
-use crate::cli::Cli;
-use crate::commands::opts_from;
+//! `dnscheck status`: the widget-facing summary document.
+
+use super::{needs_attention, recent_transitions, record_history, snapshot, Ctx, Transition};
 use crate::detect;
-use crate::inspect;
-use crate::output::{self, print_json};
+use crate::exit_codes;
+use crate::output::print_json;
+use crate::report::{now_rfc3339, Finding, Severity};
+use crate::state::{Store, Verification};
+use crate::view::DnsView;
 use anyhow::Result;
 use serde::Serialize;
 
+pub const STATUS_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Serialize)]
-struct StatusOut {
-    inspection: inspect::DnsInspection,
-    findings: Vec<detect::Finding>,
-    probed: bool,
+struct StatusDoc {
+    schema_version: u32,
+    tool: &'static str,
+    version: &'static str,
+    generated_at: String,
+    /// true when any finding is attention_recommended/configuration_issue or unavailable.
+    attention: bool,
+    counts: Counts,
+    dns: DnsView,
+    findings: Vec<Finding>,
+    /// When dnscheck last inspected the configuration (history file).
+    last_checked_at: Option<String>,
+    /// Newest first: differences between recorded snapshots.
+    recent_changes: Vec<Transition>,
+    /// Last results of the opt-in active checks (leaktest/latency/dnssec).
+    verification: Verification,
+    history_recorded: bool,
 }
 
-pub fn run(cli: &Cli) -> Result<i32> {
-    let opts = opts_from(cli);
-    let insp = inspect::inspect_all(true);
-    let report = detect::analyze(&insp);
+#[derive(Serialize, Default)]
+struct Counts {
+    informational: usize,
+    attention_recommended: usize,
+    configuration_issue: usize,
+    unavailable: usize,
+}
 
-    if cli.probe {
-        output::warn_msg(
-            opts,
-            "Active probes requested: performing optional dig/nslookup style checks if tools exist",
-        );
-        run_probes(cli.dry_run);
+pub fn run(ctx: &Ctx) -> Result<i32> {
+    let snap = snapshot(ctx, true);
+    let mut findings = detect::analyze(&snap.view, ctx.detect_ctx(&snap.insp));
+    if ctx.cli.probe {
+        let o = super::active::run_leak_inline(ctx, &snap.view)?;
+        findings.extend(o);
     }
+    let (_, recorded) = record_history(ctx, &snap.view);
+    let (recent_changes, last_checked_at) = recent_transitions(ctx, 5);
+    let verification = Store::default_location()
+        .and_then(|s| s.load_verification().ok())
+        .unwrap_or_default()
+        .normalized();
 
-    let out = StatusOut {
-        inspection: insp,
-        findings: report.findings.clone(),
-        probed: cli.probe,
+    let mut counts = Counts::default();
+    for f in &findings {
+        match (f.status, f.severity) {
+            (crate::report::Status::Unavailable, _) => counts.unavailable += 1,
+            (_, Severity::Informational) => counts.informational += 1,
+            (_, Severity::AttentionRecommended) => counts.attention_recommended += 1,
+            (_, Severity::ConfigurationIssue) => counts.configuration_issue += 1,
+        }
+    }
+    let attention = needs_attention(&findings);
+    let mut dns = snap.view;
+    dns.redact(ctx.cli.show_addresses);
+    let doc = StatusDoc {
+        schema_version: STATUS_SCHEMA_VERSION,
+        tool: "dnscheck",
+        version: env!("CARGO_PKG_VERSION"),
+        generated_at: now_rfc3339(),
+        attention,
+        counts,
+        dns,
+        findings,
+        last_checked_at,
+        recent_changes,
+        verification,
+        history_recorded: recorded,
     };
 
-    if opts.json {
-        print_json(opts, &out)?;
-    } else if !opts.quiet {
-        println!("dnscheck status");
-        println!();
-        if let Some(ref rc) = out.inspection.resolv_conf {
-            println!("resolv.conf nameservers: {}", rc.nameservers.join(", "));
-            if !rc.search.is_empty() {
-                println!("search domains: {}", rc.search.join(" "));
-            }
-            if rc.is_stub_resolved {
-                println!("stub resolver: systemd-resolved (127.0.0.53) likely in use");
-            }
-        } else {
-            println!("resolv.conf: unavailable");
-        }
-        if let Some(ref sr) = out.inspection.systemd_resolved {
-            println!(
-                "systemd-resolved: available (DoT={:?}, DNSSEC={:?})",
-                sr.dns_over_tls, sr.dnssec
-            );
-            if !sr.fallback_dns.is_empty() {
-                println!("fallback DNS: {}", sr.fallback_dns.join(", "));
-            }
-        }
-        println!();
-        println!("findings: {}", out.findings.len());
-        for f in &out.findings {
-            println!("  [{}] {}: {}", f.severity, f.title, f.detail);
-        }
-        if out.findings.is_empty() {
-            println!("  (none from passive heuristics)");
-        }
+    if ctx.opts.json {
+        print_json(ctx.opts, &doc)?;
+    } else if !ctx.opts.quiet {
+        print_human(&doc);
     }
-
-    Ok(0)
+    Ok(if attention {
+        exit_codes::ATTENTION
+    } else {
+        exit_codes::SUCCESS
+    })
 }
 
-fn run_probes(dry_run: bool) {
-    let domains = ["whoami.akamai.net", "o-o.myaddr.l.google.com"];
-    for d in domains {
-        if dry_run {
-            tracing::info!(domain = d, "dry-run: would probe");
+fn print_human(d: &StatusDoc) {
+    let v = &d.dns;
+    println!("dnscheck status — resolver manager: {}", v.resolver_manager);
+    if let Some(rc) = &v.resolv_conf {
+        println!(
+            "  resolv.conf: {}{}",
+            rc.nameservers
+                .iter()
+                .map(|s| s.address.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if rc.uses_resolved_stub {
+                " (systemd-resolved stub)"
+            } else {
+                ""
+            }
+        );
+    }
+    if let Some(g) = v.global.as_ref().filter(|g| !g.servers.is_empty()) {
+        println!(
+            "  global: {}",
+            g.servers
+                .iter()
+                .map(|s| s.address.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    for l in &v.links {
+        if l.servers.is_empty() && l.routing_domains.is_empty() {
             continue;
         }
-        if let Ok(out) = std::process::Command::new("dig")
-            .args(["+short", d])
-            .output()
-        {
-            tracing::info!(
-                domain = d,
-                output = %String::from_utf8_lossy(&out.stdout).trim(),
-                "probe dig"
-            );
-        } else if let Ok(out) = std::process::Command::new("nslookup").arg(d).output() {
-            tracing::info!(
-                domain = d,
-                output = %String::from_utf8_lossy(&out.stdout).chars().take(200).collect::<String>(),
-                "probe nslookup"
-            );
-        } else {
-            tracing::warn!("neither dig nor nslookup available for probes");
-            break;
+        let doms: Vec<String> = l
+            .routing_domains
+            .iter()
+            .map(|d| format!("~{d}"))
+            .chain(l.search_domains.iter().cloned())
+            .collect();
+        println!(
+            "  {}{}{}: {}  [default-route={} dot={} dnssec={}]{}",
+            l.ifname,
+            if l.vpn { " (vpn)" } else { "" },
+            if l.up { "" } else { " (down)" },
+            l.servers
+                .iter()
+                .map(|s| format!(
+                    "{}{}",
+                    s.address,
+                    if s.attribution == "unknown" {
+                        String::new()
+                    } else {
+                        format!(" ({})", s.attribution)
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+            l.default_route_dns.map_or("?".into(), |b| b.to_string()),
+            l.dns_over_tls.as_deref().unwrap_or("?"),
+            l.dnssec.as_deref().unwrap_or("?"),
+            if doms.is_empty() {
+                String::new()
+            } else {
+                format!(" domains: {}", doms.join(" "))
+            }
+        );
+    }
+    println!("  DoT configured: {} · DNSSEC configured: {} (validation evidence: {}) · DoH: not inspected",
+        v.encryption.dot_configured, v.dnssec.configured, v.dnssec.validation_evidence);
+    if v.consistency.state == "inconsistent" {
+        println!("  WARNING: configuration changed during inspection; results may mix states");
+    }
+    println!();
+    for f in &d.findings {
+        let st = match f.status {
+            crate::report::Status::Observed => "",
+            crate::report::Status::Unavailable => " [unavailable]",
+            crate::report::Status::Unverified => " [unverified]",
+        };
+        println!("[{}]{st} {}", f.severity.label(), f.title);
+        for e in &f.evidence {
+            println!("    {}: {}", e.source, e.observation);
+        }
+        for h in &f.remediation_hints {
+            println!("    hint: {h}");
         }
     }
+    if let Some(c) = d.recent_changes.first() {
+        println!();
+        println!(
+            "last recorded change ({}): {} item(s){}",
+            c.at,
+            c.changes.len(),
+            if c.changes.iter().any(|x| x.unexpected) {
+                ", some unexpected — see `dnscheck changes`"
+            } else {
+                ""
+            }
+        );
+    }
+    let last = [
+        ("leaktest", &d.verification.leaktest),
+        ("latency", &d.verification.latency),
+        ("dnssec", &d.verification.dnssec),
+    ]
+    .iter()
+    .filter_map(|(n, r)| r.as_ref().map(|r| format!("{n} {} ({})", r.at, r.state)))
+    .collect::<Vec<_>>();
+    println!();
+    println!(
+        "last active verification: {}",
+        if last.is_empty() {
+            "never".into()
+        } else {
+            last.join(", ")
+        }
+    );
 }
