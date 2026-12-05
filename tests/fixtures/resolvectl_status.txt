@@ -1,0 +1,20 @@
+Global
+           Protocols: +LLMNR -mDNS DNSOverTLS=opportunistic DNSSEC=allow-downgrade/unsupported
+    resolv.conf mode: stub
+Fallback DNS Servers: 198.51.100.10:853#dns.example
+                      2001:db8:53::10
+
+Link 2 (eth0)
+    Current Scopes: DNS LLMNR/IPv4 LLMNR/IPv6
+         Protocols: -DefaultRoute +LLMNR -mDNS DNSOverTLS=opportunistic DNSSEC=allow-downgrade/unsupported
+Current DNS Server: 192.0.2.53
+       DNS Servers: 192.0.2.53 2001:db8:1::1
+                    198.51.100.53
+        DNS Domain: lan.example
+
+Link 5 (wg0)
+    Current Scopes: DNS
+         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=allow-downgrade/unsupported
+Current DNS Server: 10.64.0.1
+       DNS Servers: 10.64.0.1
+        DNS Domain: ~.
