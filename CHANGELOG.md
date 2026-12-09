@@ -5,13 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.2.0] - 2026-12-09
 
 ### Security
+
 - Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
   RUSTSEC-2026-0659) and serde to 1.0.230. Lockfile-only change.
 
-### Breaking
+### Breaking changes
+
 - Version 0.2.0. `report --json` now emits `privsec.report/v1` (findings with
   stable `dns.*` IDs, `severity`/`status`/`confidence`, evidence, limitations).
   opsec-check's dnscheck importer is pinned to the 0.1.x shape and will report
@@ -27,7 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public resolver addresses outside the well-known list are redacted in output
   unless `--show-addresses` is given.
 
+### Added
+
+- `route <domain>…`: per-domain routing diagnostics.
+- `changes`: diff against the last recorded snapshot with unexpected-change
+  classification; local history with retention (`history.*`).
+- Opt-in active checks `leaktest`, `latency`, `dnssec-verify` (built-in DNS
+  client, configurable endpoints, `--offline`/`--dry-run` plan only, results
+  stored for `status`).
+- IPv6 RA/RDNSS awareness, resolver attribution, NM captive-portal verdict,
+  LLMNR and fallback-DNS findings, NixOS-specific remediation hints.
+- `--offline`, `--show-addresses`, complete JSON error documents,
+  `docs/json.md` for widget authors, hermetic CLI tests with fake
+  resolvectl/nmcli/ip.
+
 ### Fixed
+
 - Every subprocess is bounded (timeout, output cap, kill + reap, closed stdin);
   missing/failed/timed-out sources are reported as `unavailable`, never as a
   clean result.
@@ -49,20 +66,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DNSSEC: configured mode and validation evidence are reported separately;
   validation is never claimed from configuration.
 
-### Added
-- `route <domain>…`: per-domain routing diagnostics.
-- `changes`: diff against the last recorded snapshot with unexpected-change
-  classification; local history with retention (`history.*`).
-- Opt-in active checks `leaktest`, `latency`, `dnssec-verify` (built-in DNS
-  client, configurable endpoints, `--offline`/`--dry-run` plan only, results
-  stored for `status`).
-- IPv6 RA/RDNSS awareness, resolver attribution, NM captive-portal verdict,
-  LLMNR and fallback-DNS findings, NixOS-specific remediation hints.
-- `--offline`, `--show-addresses`, complete JSON error documents,
-  `docs/json.md` for widget authors, hermetic CLI tests with fake
-  resolvectl/nmcli/ip.
-
-### Earlier unreleased fixes
 - Request labelled NetworkManager detail fields instead of parsing values-only output as keys.
 - Parse escaped active-connection names and indexed IPv4/IPv6 DNS fields; query details by UUID.
 - Preserve detail failures as inspection errors and add fixture-based query/parser regressions.
