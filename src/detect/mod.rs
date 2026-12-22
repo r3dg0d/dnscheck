@@ -380,7 +380,7 @@ fn encryption(v: &DnsView, ctx: Ctx, f: &mut Vec<Finding>) {
             "DNS-over-TLS is opportunistic: it silently falls back to cleartext and does not authenticate the server")
             .evidence(SRC_RESOLVED, ev).limitation(lim).hint(dot_hint)),
         "enforced" => f.push(Finding::new("dns.dot.enforced", "encryption", Severity::Informational, Confidence::High, "DNS-over-TLS is configured as required")
-            .status(Status::Unverified).evidence(SRC_RESOLVED, ev).limitation(lim)),
+            .status(Status::Unverified).evidence(SRC_RESOLVED, ev).limitation(format!("{lim} Plain DNS on an active VPN link is accepted: the tunnel encrypts it up to the VPN provider."))),
         "mixed" => f.push(Finding::new("dns.dot.mixed", "encryption", Severity::AttentionRecommended, Confidence::High,
             "DNS-over-TLS mode differs between scopes; some queries may be unencrypted")
             .evidence(SRC_RESOLVED, ev).limitation(lim).hint(dot_hint)),
@@ -573,6 +573,24 @@ mod tests {
                 .severity,
             Severity::AttentionRecommended
         );
+    }
+
+    #[test]
+    fn plain_dns_inside_the_vpn_is_not_mixed() {
+        let set = |eth0: &str, wg0: &str| {
+            let mut insp = fixture_inspection();
+            insp.network_manager = None; // its wlan0 is unknown to resolved
+            let rs = insp.systemd_resolved.as_mut().unwrap();
+            for s in std::iter::once(&mut rs.global).chain(rs.links.iter_mut()) {
+                let vpn = s.ifname.as_deref() == Some("wg0");
+                s.dns_over_tls = Some(if vpn { wg0 } else { eth0 }.into());
+            }
+            build(&insp, &[]).encryption.dot_configured
+        };
+        assert_eq!(set("yes", "no"), "enforced");
+        assert_eq!(set("no", "yes"), "mixed");
+        assert_eq!(set("opportunistic", "no"), "mixed");
+        assert_eq!(set("no", "no"), "off");
     }
 
     #[test]
