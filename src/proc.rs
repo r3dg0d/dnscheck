@@ -251,7 +251,15 @@ mod tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Written by another process: if this one had the file open for writing while
+        // a parallel test forks, running it would fail with "text file busy".
+        let ok = Command::new("sh")
+            .args(["-c", "printf '%s\\n' \"$2\" > \"$1\"", "sh"])
+            .arg(&p)
+            .arg(format!("#!/bin/sh\n{body}"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }

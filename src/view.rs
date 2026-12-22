@@ -110,7 +110,8 @@ pub struct Ipv6View {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EncryptionView {
     /// Configured DoT across scopes with servers: "enforced", "opportunistic",
-    /// "off", "mixed" or "unknown". Configured ≠ verified.
+    /// "off", "mixed" or "unknown". Configured ≠ verified. "enforced" also when
+    /// only links of an active VPN use plain DNS (inside the tunnel).
     pub dot_configured: String,
     /// DoH inside browsers/apps is out of scope for dnscheck.
     pub doh: String,
@@ -368,10 +369,15 @@ pub fn build(insp: &DnsInspection, known_isp: &[String]) -> DnsView {
 
     // Encryption: modes of scopes that actually have servers.
     let mut modes: Vec<&str> = Vec::new();
+    let mut outside_vpn: Vec<&str> = Vec::new();
     let g = global.as_ref();
     for s in g.into_iter().chain(links.iter()) {
         if !s.servers.is_empty() || (s.ifname == "global" && !fallback_servers.is_empty()) {
-            modes.push(s.dns_over_tls.as_deref().unwrap_or("unknown"));
+            let mode = s.dns_over_tls.as_deref().unwrap_or("unknown");
+            modes.push(mode);
+            if !(s.vpn && s.up) {
+                outside_vpn.push(mode);
+            }
         }
     }
     let norm = |m: &str| match m {
@@ -388,7 +394,13 @@ pub fn build(insp: &DnsInspection, known_isp: &[String]) -> DnsView {
         }
     } else {
         let set: std::collections::BTreeSet<&str> = modes.iter().map(|m| norm(m)).collect();
-        if set.len() == 1 {
+        // Plain DNS to a resolver on a VPN link travels inside the tunnel, so it
+        // does not weaken DNS-over-TLS that every other scope requires.
+        let enforced_outside =
+            !outside_vpn.is_empty() && outside_vpn.iter().all(|m| norm(m) == "enforced");
+        if enforced_outside {
+            "enforced".into()
+        } else if set.len() == 1 {
             set.into_iter().next().unwrap_or("unknown").to_string()
         } else {
             "mixed".into()
